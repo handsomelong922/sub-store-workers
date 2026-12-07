@@ -127,6 +127,11 @@ jobs:
         working-directory: sub-store-workers
         run: npm ci
 
+      - name: Run workers tests
+        if: steps.check.outputs.needed == 'true'
+        working-directory: sub-store-workers
+        run: npm test
+
       - name: Build worker
         if: steps.check.outputs.needed == 'true'
         working-directory: sub-store-workers
@@ -176,6 +181,7 @@ jobs:
           crons = ["55 15 * * *"]
 
           [vars]
+          SCRIPT_ENGINE = "quickjs"
           SUB_STORE_BACKEND_CUSTOM_NAME = "Workers"
           SUB_STORE_BACKEND_CUSTOM_ICON = "https://cdn.jsdelivr.net/gh/Yu9191/sub-store-workers@main/png/cloudflare.png"
           TOML
@@ -198,6 +204,7 @@ jobs:
         run: |
           mkdir -p pages-dist
           cp dist/worker.js pages-dist/_worker.js
+          cp dist/quickjs.wasm pages-dist/quickjs.wasm
 
       - name: Deploy Pages
         if: steps.check.outputs.needed == 'true'
@@ -209,9 +216,39 @@ jobs:
           npx wrangler pages deploy pages-dist \
             --project-name "${{ secrets.PAGES_PROJECT_NAME }}" \
             --branch main \
-            --no-bundle \
             --commit-message "upstream ${{ steps.upstream.outputs.version }}" \
             --commit-dirty=true
+
+      - name: Set Pages environment variables
+        if: steps.check.outputs.needed == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PAGES_PROJECT_NAME: ${{ secrets.PAGES_PROJECT_NAME }}
+        run: |
+          echo "Setting SCRIPT_ENGINE=quickjs for Pages project: ${PAGES_PROJECT_NAME}"
+          RESP=$(curl -s -X PATCH \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/pages/projects/${PAGES_PROJECT_NAME}" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "deployment_configs": {
+                "production": {
+                  "env_vars": {
+                    "SCRIPT_ENGINE": {
+                      "value": "quickjs",
+                      "type": "plain_text"
+                    }
+                  }
+                }
+              }
+            }')
+          SUCCESS=$(echo "$RESP" | jq -r '.success // false')
+          if [ "$SUCCESS" = "true" ]; then
+            echo "Pages environment variables set successfully"
+          else
+            echo "::warning::Failed to set Pages environment variables: $(echo "$RESP" | jq -r '.errors // []')"
+          fi
 
       - name: Write job summary
         if: always() && steps.check.outputs.needed == 'true'
