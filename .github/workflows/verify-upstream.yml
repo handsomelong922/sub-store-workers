@@ -1,0 +1,64 @@
+name: Verify upstream compatibility
+
+on:
+  push:
+    branches: ['review/sync-parent-2026-12-07']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sub-store-workers
+      - uses: actions/checkout@v4
+        with:
+          repository: sub-store-org/Sub-Store
+          path: Sub-Store
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: sub-store-workers/package-lock.json
+      - name: Enable pnpm
+        run: corepack enable
+      - name: Allow upstream native build scripts
+        working-directory: Sub-Store/backend
+        run: |
+          node - <<'NODE'
+          const fs = require('fs');
+          const file = 'pnpm-workspace.yaml';
+          const approved = ['core-js', 'esbuild', 'nodemon'];
+          let s = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+          s = s.replace(/^onlyBuiltDependencies:\n(?:[ \t].*(?:\n|$))*/m, '');
+          if (!/^packages:/m.test(s)) s = 'packages:\n  - .\n' + s;
+          if (!/^allowBuilds:/m.test(s)) s = s.trimEnd() + '\nallowBuilds:\n';
+          for (const p of approved) {
+            const re = new RegExp('^(\\s*' + p + '\\s*:\\s*).*$', 'm');
+            if (re.test(s)) s = s.replace(re, '$1true');
+            else s = s.replace(/^allowBuilds:\n/m, 'allowBuilds:\n  ' + p + ': true\n');
+          }
+          fs.writeFileSync(file, s);
+          NODE
+      - name: Install upstream dependencies
+        working-directory: Sub-Store/backend
+        run: pnpm install --no-frozen-lockfile
+      - name: Install Worker dependencies
+        working-directory: sub-store-workers
+        run: npm ci
+      - name: Test Worker
+        working-directory: sub-store-workers
+        run: npm test
+      - name: Build Worker
+        working-directory: sub-store-workers
+        run: npm run build
+      - name: Verify bundle and WASM
+        working-directory: sub-store-workers
+        run: test -s dist/worker.js && test -s dist/quickjs.wasm
